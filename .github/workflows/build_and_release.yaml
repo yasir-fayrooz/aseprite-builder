@@ -1,3 +1,4 @@
+
 name: Build and release Aseprite
 
 on:
@@ -13,6 +14,7 @@ on:
         type: boolean
         required: true
         default: true
+
 env:
   BUILD_TYPE: Release
 
@@ -28,9 +30,9 @@ jobs:
         id: aseprite-link
         uses: a1393323447/fetch-release@main
         with:
-            group: aseprite
-            repo: aseprite
-            match: Aseprite-.*?-Source.zip
+          group: aseprite
+          repo: aseprite
+          match: Aseprite-.*?-Source.zip
 
   create-release:
     name: Create Release
@@ -60,11 +62,12 @@ jobs:
       contents: write
     runs-on: ${{ matrix.os }}
     strategy:
-        matrix:
-          # Ubuntu 26.04's static OpenSSL dependencies break bundled libarchive.
-          # Keep the last working Linux baseline until that integration is fixed.
-          os: [ windows-latest, ubuntu-24.04, macOS-latest ]
-        fail-fast: false
+      matrix:
+        # Ubuntu 26.04's static OpenSSL dependencies break bundled libarchive.
+        # Keep the last working Linux baseline until that integration is fixed.
+        os: [windows-latest, ubuntu-24.04, macOS-latest]
+      fail-fast: false
+
     steps:
       - name: Install Dependencies
         if: runner.os == 'Linux'
@@ -75,29 +78,85 @@ jobs:
             libpixman-1-dev libfreetype6-dev libharfbuzz-dev zlib1g-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev libgl1-mesa-dev \
             libfontconfig1-dev
+
       - uses: actions/checkout@v7
+
       - name: Install Aseprite
         shell: bash
         run: |
           git clone --recurse-submodules -j8 https://github.com/aseprite/aseprite --branch ${{ needs.fetch-aseprite-info.outputs.release-tag }}
-      - name: Install Skia
+
+      # Install Ninja natively on Windows (no unzip dependency).
+      - name: Install Ninja (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $ninjaDir = "$env:RUNNER_TEMP\ninja"
+          $zipPath = "$env:RUNNER_TEMP\ninja-win.zip"
+
+          New-Item -ItemType Directory -Force -Path $ninjaDir | Out-Null
+
+          Invoke-WebRequest `
+            -Uri "https://github.com/ninja-build/ninja/releases/latest/download/ninja-win.zip" `
+            -OutFile $zipPath
+
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $ninjaDir -Force
+
+          if (-not (Test-Path "$ninjaDir\ninja.exe")) {
+            throw "Ninja executable was not found after extraction."
+          }
+
+          Add-Content -Path $env:GITHUB_PATH -Value $ninjaDir
+
+          & "$ninjaDir\ninja.exe" --version
+
+      # Keep the existing Ninja action on Unix platforms.
+      - name: Install Ninja (Linux/macOS)
+        if: runner.os != 'Windows'
+        uses: aseprite/get-ninja@main
+
+      - name: Install Skia (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $skiaUrl = "https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Windows-Release-x64.zip"
+          $zipPath = "$env:RUNNER_TEMP\Skia-Windows-Release-x64.zip"
+          $skiaDir = Join-Path $PWD "aseprite\skia"
+
+          New-Item -ItemType Directory -Force -Path $skiaDir | Out-Null
+
+          Invoke-WebRequest -Uri $skiaUrl -OutFile $zipPath
+
+          Expand-Archive -LiteralPath $zipPath -DestinationPath $skiaDir -Force
+
+          if (-not (Test-Path "$skiaDir\out\Release-x64")) {
+            throw "Skia Release-x64 directory was not found after extraction."
+          }
+
+      - name: Install Skia (Linux/macOS)
+        if: runner.os != 'Windows'
         working-directory: aseprite
         shell: bash
         run: |
-          if [[ "${{ runner.os }}" == "Windows" ]] ; then
-            choco install wget -y --no-progress
-            wget https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Windows-Release-x64.zip
-            powershell.exe -NoProfile -NonInteractive -Command "Expand-Archive -LiteralPath 'Skia-Windows-Release-x64.zip' -DestinationPath 'skia' -Force"
-          elif [[ "${{ runner.os }}" == "macOS" ]] ; then
+          if [[ "${{ runner.os }}" == "macOS" ]] ; then
             wget https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-macOS-Release-arm64.zip
             unzip Skia-macOS-Release-arm64.zip -d skia
           else
             wget https://github.com/aseprite/skia/releases/download/m124-08a5439a6b/Skia-Linux-Release-x64.zip
             unzip Skia-Linux-Release-x64.zip -d skia
           fi
-      - uses: aseprite/get-ninja@main
+
       - uses: ilammy/msvc-dev-cmd@v1.13.0
         if: runner.os == 'Windows'
+
+      - name: Verify Ninja
+        shell: bash
+        run: ninja --version
+
       - name: Generating Makefiles
         shell: bash
         working-directory: aseprite
@@ -123,15 +182,19 @@ jobs:
             -DSKIA_DIR=$(realpath skia) \
             -DOPENSSL_USE_STATIC_LIBS=ON \
             -DSKIA_LIBRARY_DIR=$(realpath skia/out/Release-$skia_arch)
+
       - name: Compiling
         shell: bash
         working-directory: aseprite
         run: |
           cd build && ninja
+
       - name: Clean Up Build folder
         working-directory: aseprite/build/bin
         shell: bash
-        run: find . -mindepth 1 ! \( -name 'aseprite' -o -name 'aseprite.exe' -o -name 'data' -prune -o -name 'Aseprite.app' -prune \) -exec rm -rf {} +
+        run: |
+          find . -mindepth 1 ! \( -name 'aseprite' -o -name 'aseprite.exe' -o -name 'data' -prune -o -name 'Aseprite.app' -prune \) -exec rm -rf {} +
+
       - name: Verify bundled translations
         working-directory: aseprite/build/bin
         shell: bash
@@ -157,19 +220,23 @@ jobs:
 
           # Keep translations and licensing files; omit only Git metadata.
           rm -rf "$strings_dir/.git"
+
       - name: Make portable zip
         working-directory: aseprite/build/bin
         run: echo '# This file is here so Aseprite behaves as a portable program' > aseprite.ini
+
       - name: Verify Linux executable
         if: runner.os == 'Linux'
         timeout-minutes: 2
         working-directory: aseprite/build/bin
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.github/scripts/verify-linux.sh"
+
       - name: Create ZIP archive
         if: runner.os != 'macOS'
         working-directory: aseprite/build/bin
         run: 7z -tzip a Aseprite-${{ needs.fetch-aseprite-info.outputs.release-tag }}-${{ runner.os }}.zip *
+
       - name: Package and verify macOS archive
         if: runner.os == 'macOS'
         timeout-minutes: 10
@@ -178,6 +245,7 @@ jobs:
         env:
           ARCHIVE_NAME: Aseprite-${{ needs.fetch-aseprite-info.outputs.release-tag }}-${{ runner.os }}.zip
         run: bash "$GITHUB_WORKSPACE/.github/scripts/package-macos.sh" "$ARCHIVE_NAME"
+
       - name: Upload validation artifact
         if: ${{ github.event_name == 'workflow_dispatch' && !inputs.publish }}
         uses: actions/upload-artifact@v7
@@ -186,6 +254,7 @@ jobs:
           path: aseprite/build/bin/Aseprite-${{ needs.fetch-aseprite-info.outputs.release-tag }}-${{ runner.os }}.zip
           if-no-files-found: error
           compression-level: 0
+
       - name: Upload release
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish }}
         uses: svenstaro/upload-release-action@v2
